@@ -23,7 +23,7 @@ contract BatchClaimOperator {
 }
 
 /// @notice Run from the repository root with:
-/// FOUNDRY_TEST=followup forge test --match-test test_BatchAttributionReverseEpochOrder -vvvv
+/// FOUNDRY_TEST=followup forge test --match-contract BatchAttributionTest -vvvv
 contract BatchAttributionTest is HousePoolAsyncTestBase {
 
     address private constant HOLDER = address(0xA11CE);
@@ -40,20 +40,23 @@ contract BatchAttributionTest is HousePoolAsyncTestBase {
         return 0;
     }
 
-    function test_BatchAttributionReverseEpochOrder() public {
-        uint256 older = _requestAsyncDeposit(juniorVault, HOLDER, 100e6);
+    function _twoEpochs() private returns (uint256 older, uint256 newer) {
+        older = _requestAsyncDeposit(juniorVault, HOLDER, 100e6);
         _settleAsyncRequest(older, true);
-        uint256 newer = _requestAsyncDeposit(juniorVault, HOLDER, 100e6);
+        newer = _requestAsyncDeposit(juniorVault, HOLDER, 100e6);
         _settleAsyncRequest(newer, true);
         assertGt(newer, older);
         assertEq(juniorVault.controllerDepositHead(HOLDER), older);
         assertEq(juniorVault.claimableDepositRequest(older, HOLDER), 100e6);
         assertEq(juniorVault.claimableDepositRequest(newer, HOLDER), 100e6);
+        assertEq(juniorVault.balanceOf(HOLDER), 0);
+    }
 
+    function test_BatchAttributionReverseEpochOrder() public {
+        (uint256 older, uint256 newer) = _twoEpochs();
         BatchClaimOperator helper = new BatchClaimOperator();
         vm.prank(HOLDER);
         juniorVault.setOperator(address(helper), true);
-        assertEq(juniorVault.balanceOf(HOLDER), 0);
         vm.recordLogs();
         (uint256 leftNew, uint256 leftOld, uint256 out1, uint256 out2) =
             helper.claimTwo(juniorVault, HOLDER, newer, older, 30e6);
@@ -65,14 +68,46 @@ contract BatchAttributionTest is HousePoolAsyncTestBase {
         assertEq(juniorVault.balanceOf(HOLDER), out1 + out2);
         assertEq(out1, out2);
         assertGt(out1, 0);
-        _checkLogs(logs, newer, older, out1);
+        uint256[] memory order = new uint256[](2);
+        order[0] = newer;
+        order[1] = older;
+        _checkLogs(logs, order, out1);
+    }
+
+    function test_RevisitOneEpochInTheSameBatch() public {
+        (uint256 older, uint256 newer) = _twoEpochs();
+        // This test contract acts as the approved operator for all three calls.
+        vm.prank(HOLDER);
+        juniorVault.setOperator(address(this), true);
+        vm.recordLogs();
+
+        uint256 shares = juniorVault.claimDeposit(newer, 30e6, HOLDER, HOLDER);
+        assertGt(shares, 0);
+        assertEq(juniorVault.claimableDepositRequest(older, HOLDER), 100e6);
+        assertEq(juniorVault.claimableDepositRequest(newer, HOLDER), 70e6);
+
+        assertEq(juniorVault.claimDeposit(older, 30e6, HOLDER, HOLDER), shares);
+        assertEq(juniorVault.claimableDepositRequest(older, HOLDER), 70e6);
+        assertEq(juniorVault.claimableDepositRequest(newer, HOLDER), 70e6);
+
+        assertEq(juniorVault.claimDeposit(newer, 30e6, HOLDER, HOLDER), shares);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(juniorVault.claimableDepositRequest(older, HOLDER), 70e6);
+        assertEq(juniorVault.claimableDepositRequest(newer, HOLDER), 40e6);
+        assertEq(juniorVault.controllerDepositHead(HOLDER), older);
+        assertEq(juniorVault.balanceOf(HOLDER), 3 * shares);
+
+        uint256[] memory order = new uint256[](3);
+        order[0] = newer;
+        order[1] = older;
+        order[2] = newer;
+        _checkLogs(logs, order, shares);
     }
 
     // Check each event stream independently. Other events can occur in between.
     function _checkLogs(
         Vm.Log[] memory entries,
-        uint256 newer,
-        uint256 older,
+        uint256[] memory order,
         uint256 output
     ) private view {
         uint256 deposits;
@@ -98,18 +133,18 @@ contract BatchAttributionTest is HousePoolAsyncTestBase {
                 ++deposits;
             } else if (kind == LEGACY_EVENT) {
                 assertEq(e.topics.length, 3);
-                assertEq(uint256(e.topics[2]), legacy == 0 ? newer : older);
+                assertEq(uint256(e.topics[2]), order[legacy]);
                 ++legacy;
             } else {
                 assertEq(e.topics.length, 4);
                 assertEq(e.topics[2], holder);
-                assertEq(uint256(e.topics[3]), details == 0 ? newer : older);
+                assertEq(uint256(e.topics[3]), order[details]);
                 ++details;
             }
         }
-        assertEq(deposits, 2);
-        assertEq(legacy, 2);
-        assertEq(details, 2);
+        assertEq(deposits, order.length);
+        assertEq(legacy, order.length);
+        assertEq(details, order.length);
     }
 
 }
