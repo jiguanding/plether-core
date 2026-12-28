@@ -67,3 +67,9 @@ contract_new_lines = true
 [invariant]
 runs = 16        # instead of 256
 depth = 500
+
+# Local receipt replay only. Leave the default test directory and write permissions unchanged.
+[profile.indexer]
+test = "indexing"
+script = ".docs-empty/script"
+fs_permissions = [{ access = "write", path = "artifacts/epochweft" }]
